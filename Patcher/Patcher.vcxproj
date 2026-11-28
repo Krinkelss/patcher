@@ -50,6 +50,7 @@
     <ClInclude Include="TmpFolder.h" />
     <ClInclude Include="Update.h" />
     <ClInclude Include="Utils.h" />
+    <ClInclude Include="zip_archive.h" />
   </ItemGroup>
   <ItemGroup>
     <Library Include="curl\lib\libcurl_a.lib" />
@@ -68,6 +69,7 @@
     <ClCompile Include="TmpFolder.cpp" />
     <ClCompile Include="Update.cpp" />
     <ClCompile Include="Utild.cpp" />
+    <ClCompile Include="zip_archive.cpp" />
   </ItemGroup>
   <ItemGroup>
     <ResourceCompile Include="Resource.rc" />

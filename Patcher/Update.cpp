@@ -131,7 +131,7 @@ bool CheckRelease( std::string currentVersion )
 	{// Можно обновляться
 		std::string Buf = "Доступна новая версия программы. Скачать?\n\nТекущая версия: " + currentVersion + "\nДоступная версия: " + NewVer;
 
-		if( MessageBox( nullptr, AnsiToUnicode( Buf ).c_str(), L"Доступно обновление", MB_YESNO ) == IDYES )
+		if( MessageBox( nullptr, string_to_wstring( Buf ).c_str(), L"Доступно обновление", MB_YESNO ) == IDYES )
 		{
 			// Получаем ссылку для скачивания релиза	
 			std::string key_url = "browser_download_url";

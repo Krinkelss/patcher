@@ -5,6 +5,7 @@ class TmpFolder
 {
 public:
 	TmpFolder() = default;
+	void init( std::wstring TempPath );
 	~TmpFolder();
 	void init();
 	std::wstring ReturnTempPath( void );

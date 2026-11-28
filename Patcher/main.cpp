@@ -4,7 +4,6 @@
 #include "SelectDialog.h"
 #include <filesystem>
 #include "Utils.h"
-#include "TmpFolder.h"
 #include "base64_decode.h"
 #include "md5.h"
 #include "Options.h"
@@ -13,30 +12,86 @@
 #include "filewripper.h"
 #include "CheckGameFile.h"
 #include "BSDIFF.h"
+#include "zip_archive.h"
+#include "TmpFolder.h"
 
 #pragma comment(lib, "version.lib" )
 //#pragma warning(disable : 4996)
 
-uint32_t FilesProcessed = 1;	// Сколько файлов обработано
 uint32_t AllFiles = 0;			// Всего файлов для обработки
 
 uint32_t md5_check;				// Проверка эш файлов
 uint32_t print_console;			// Вывод информации в консоль
 
-uint32_t mem_size;				// Память под буфер для копирования файлов
+// Объём памяти для работы с файлами
+constexpr uint32_t mem_size = 10485760;	// 10 мегабайт
+
+// Структура для хранения путей к файлам
+struct WorkFile
+{
+	std::wstring PatchFile;		// Патч
+	std::wstring OriginalFile;	// Оригинальный файл
+	bool copyFile;				// Если true то скопировать файл
+};
+
+std::vector<WorkFile> WorkFileVector;
 
 bool ApplyPatch_FRS( std::wstring GamePath, std::wstring TmpPath, std::wstring fPatch, char *memBuf, uint32_t memBufSize, DWORD MD5Check );
 void FreeAllMem( char **memBuf );
 
+/*#include <iostream>
+#include <filesystem>
+
+int main()
+{
+	setlocale( LC_ALL, "Russian" );
+
+	std::string folder = "Z:\\eft_game";
+
+	fs::path largestFile;
+	std::uintmax_t largestSize = 0;
+
+	for( const auto& entry : fs::recursive_directory_iterator( folder ) )
+	{
+		if( entry.is_regular_file() )
+		{
+			auto size = fs::file_size( entry );
+
+			if( size > largestSize )
+			{
+				largestSize = size;
+				largestFile = entry.path();
+			}
+		}
+	}
+
+	if( !largestFile.empty() )
+	{
+		double mb = largestSize / ( 1024.0 * 1024.0 );
+		double gb = largestSize / ( 1024.0 * 1024.0 * 1024.0 );
+
+		std::cout << "Самый большой файл: "	<< largestFile << '\n';
+
+		std::cout << "Размер: "	<< largestSize << " байт\n";
+
+		std::cout << std::fixed << std::setprecision( 2 );
+
+		std::cout << "Размер: "	<< mb << " МБ\n";
+
+		std::cout << "Размер: "	<< gb << " ГБ\n";
+	}
+
+	return 0;
+}*/
+
 int main( int argc, char* argv[] )
 {	
 	setlocale( LC_ALL, "Russian" );
-	
+
 	std::wstring version = GetAppVersion();
 
 	wprintf( L"Patcher [%s]: Copyright (c) 2025 Krinkels [krinkels.org]\r\n", version.c_str() );
 //////////////////////////////////////////////////////////////////////////
-	
 	/*try
 	{
 		checkfile();
@@ -47,10 +102,31 @@ int main( int argc, char* argv[] )
 		return 0; // Если не можем переименовать файл, то и пропатчить не сможем, нет смысла продолжать
 	}
 	return 0;*/
+	//////////////////////////////////////////////////////////////////////////
 
 	Options Opt;
 	if( Opt.get_arguments( argc, argv ) == false )
 		return 0;
+				
+	//------------------------------------------------------------------------------------------
+	// Читаем идентификаторы, нужно для того чтоб посмотреть, вдруг разрабы ещё что то поменяли
+	// И чтоб не портить клиент, сразу посмотрим что есть
+	if( Opt.read_head_patch_file == PRINTHEAD_MIN || Opt.read_head_patch_file == PRINTHEAD_MAX || Opt.read_head_patch_file == PRINTHEAD_OTH )
+	{
+		SelectDialog sDialog;
+		HRESULT hr = sDialog.PickFile( L"Выберите файл с патчем" );
+		if( FAILED( hr ) )
+		{
+			wprintf( L"Файл не выбран, выходим\n" );
+			return 0;
+		}
+		std::wstring PatchFile = sDialog.GetResult();	// Путь к файлу с патчем
+
+		ReadHeadFilesInZip( PatchFile, Opt.read_head_patch_file );
+
+		return 0;
+	}
+	//------------------------------------------------------------------------------------------
 
 	if( Opt.check_update == UPDATE_ON )
 	{
@@ -64,32 +140,47 @@ int main( int argc, char* argv[] )
 			MessageBox( nullptr, L"Неизвестная ошибка curl.\nДля отключения автоматической проверки новых версий\nзапустите программу с параметром \"-nocheck\"", L"Ошибка обновления", MB_ICONERROR );
 		}
 	}
-							
+
 	md5_check = Opt.md5_check;
 	print_console = Opt.print_console;
-	mem_size = Opt.mem_size;
+	std::wstring GamePath;
+	std::wstring PatchFile;
 
-	//GetLatestRelease( "123" );
-	
-	//Выберем папку с игрой	
-	SelectDialog sDialog;
-	HRESULT hr = sDialog.PickFolder( L"Выберите папку с игрой" );
-	if( FAILED( hr ) )
+	// Проверяем переменную на наличие пути к игре
+	if( Opt.InputGamePath.empty() == true ) // Строка пустая
 	{
-		wprintf( L"Папка не выбрана, выходим\n" );
-		return 0;
+		//Выберем папку с игрой	
+		SelectDialog sDialog;
+		HRESULT hr = sDialog.PickFolder( L"Выберите папку с игрой" );
+		if( FAILED( hr ) )
+		{
+			wprintf( L"Папка не выбрана, выходим\n" );
+			return 0;
+		}
+		GamePath = sDialog.GetResult();	// Путь к папке с игрой
 	}
-	std::wstring GamePath = sDialog.GetResult();	// Путь к папке с игрой
+	else
+	{
+		GamePath = string_to_wstring( Opt.InputGamePath );
+	}
 
 	// Теперь файл с патчем
-	hr = sDialog.PickFile( L"Выберите файл с патчем" );
-	if( FAILED( hr ) )
+	if( Opt.InputPatchPath.empty() == true ) // Строка пустая
 	{
-		wprintf( L"Файл не выбран, выходим\n" );
-		return 0;
+		SelectDialog sDialog;
+		HRESULT hr = sDialog.PickFile( L"Выберите файл с патчем" );
+		if( FAILED( hr ) )
+		{
+			wprintf( L"Файл не выбран, выходим\n" );
+			return 0;
+		}
+		PatchFile = sDialog.GetResult();	// Путь к файлу с патчем
 	}
-	std::wstring PatchFile = sDialog.GetResult();	// Путь к файлу с патчем
-	
+	else
+	{
+		PatchFile = string_to_wstring( Opt.InputPatchPath );
+	}
+
 	// Проверим наличие EscapeFromTarkov.exe
 	if( std::filesystem::exists( GamePath + L"\\EscapeFromTarkov.exe" ) == false )
 	{
@@ -98,48 +189,15 @@ int main( int argc, char* argv[] )
 		return 0;
 	}
 
-	// Теперь проверим Assembly-CSharp.dll, а то мало ли
-	// Теперь эта либа будет только в SPT
-	/*if( std::filesystem::exists( GamePath + L"\\EscapeFromTarkov_Data\\Managed\\Assembly-CSharp.dll" ) == false )
-	{
-		std::wstring Tmp = L"Файл Assembly-CSharp.dll не обнаружен по пути:\n" + GamePath + L"\\EscapeFromTarkov_Data\\Managed";
-		MessageBox( nullptr, Tmp.c_str(), L"Внимание", MB_ICONERROR );
-		return 0;
-	}*/
-	
-	// При сбое файл 123.tmp остаётся, лучше бы его удалить
-	std::wstring TmpFile = GamePath + L"\\123.tmp";
-	if( std::filesystem::exists( TmpFile ) == true )
-	{
-		try
-		{
-			if( std::filesystem::remove( TmpFile ) == false )
-			{
-				MessageBox( nullptr, L"Не могу удалить файл 123.tmp", L"Внимание", MB_ICONERROR );
-				return 0;
-			}
-		}
-		catch( const std::filesystem::filesystem_error& e )
-		{
-			MessageBox( NULL, AnsiToUnicode( e.what() ).c_str(), L"Не могу удалить файл 123.tmp [filesystem_error]", MB_OK | MB_ICONERROR );
-			return 0;
-		}
-		catch( const std::error_code& e )
-		{
-			MessageBox( NULL, AnsiToUnicode( e.message() ).c_str(), L"Не могу удалить файл 123.tmp [error_code]", MB_OK | MB_ICONERROR );
-			return 0;
-		}
-	}
-
 	//////////////////////////////////////////////////////////////
 	// Проверим версию файла
 	std::wstring versionexe = GetFileVersion( GamePath + L"\\EscapeFromTarkov.exe" );
-		
+
 	wprintf( L"Обнаружена версии Таркова: %s\n", versionexe.c_str() );
 
 	std::wstring PatchFrom = ExtractVersion( std::filesystem::path( PatchFile ).filename().wstring() );
 
-	if( versionexe != PatchFrom )
+	if( versionexe != PatchFrom && Opt.chkData == false )
 	{
 		wprintf( L"Патч не подходит для этой версии игры" );
 		return 0;
@@ -147,349 +205,292 @@ int main( int argc, char* argv[] )
 
 	wprintf( L"Патч подходит для этой версии игры\n" );
 
-	// Прежде чем что то делать сделаем бэкап EscapeFromTarkov.exe
-	// Если пойдёт что то не так то всегда его можно восстановить
-	// Ибо ежели что, то на нём часто спотыкается патчер
-	try
-	{
-		const std::filesystem::copy_options copyOptions = std::filesystem::copy_options::skip_existing;
-		std::filesystem::copy( GamePath + L"\\EscapeFromTarkov.exe", GamePath + L"\\EscapeFromTarkov.exe_" + versionexe, copyOptions );
-		wprintf( L"Произведён бэкап файла EscapeFromTarkov.exe\n" );
-	}
-	catch( const std::filesystem::filesystem_error& e )
-	{
-		MessageBox( NULL, AnsiToUnicode( e.what() ).c_str(), L"Бэкап EscapeFromTarkov.exe [filesystem_error]", MB_OK | MB_ICONERROR );
-		return 0; // Если не можем переименовать файл, то и пропатчить не сможем, нет смысла продолжать
-	}
-	catch( const std::error_code& e )
-	{
-		MessageBox( NULL, AnsiToUnicode( e.message() ).c_str(), L"Бэкап EscapeFromTarkov.exe [error_code]", MB_OK | MB_ICONERROR );
-		return 0; // Если не можем переименовать файл, то и пропатчить не сможем, нет смысла продолжать
-	}
+/*	// НАчнём работать с архивом
+	ZipArchive Patch( wstring_to_string( PatchFile ) );
 
-	// Найдём все файлы по маске "Assembly-CSharp*". Если больше двух то  это что то не то
-	/*std::vector<std::wstring> ACfiles = SearchFilesInDirectory( GamePath + L"\\EscapeFromTarkov_Data\\Managed", L"Assembly-CSharp" );
+	// Что то пошло не так, выходим
+	if( Patch.zip_archive_init == false )
+		return 0;
 	
-	if( ACfiles.size() == 3 ) // Хоть раз игра с сервером запускалась
-	{
-		auto it = std::find_if( ACfiles.begin(), ACfiles.end(), []( const std::wstring& file )
-		{
-			return std::filesystem::path( file ).filename() == L"Assembly-CSharp.dll.spt-bak";
-		} );
-
-		if( it != ACfiles.end() )
-		{
-			std::wstring backupFile = *it;
-			try
-			{
-				std::filesystem::remove( GamePath + L"\\EscapeFromTarkov_Data\\Managed\\Assembly-CSharp.dll" );
-				std::filesystem::rename( backupFile, GamePath + L"\\EscapeFromTarkov_Data\\Managed\\Assembly-CSharp.dll" );
-			}
-			catch( const std::filesystem::filesystem_error& e )
-			{
-				MessageBox( NULL, AnsiToUnicode( e.what() ).c_str(), L"Ошибка при переименовывании файла [filesystem_error]", MB_OK | MB_ICONERROR );
-				return 0;
-			}
-			catch( const std::error_code& e )
-			{
-				MessageBox( NULL, AnsiToUnicode( e.message() ).c_str(), L"Ошибка при переименовывании файла [error_code]", MB_OK | MB_ICONERROR );
-				return 0;
-			}
-		}
-		else
-		{
-			std::wstring result;
-			for( const auto& file : ACfiles )
-			{
-				result += std::filesystem::path( file ).filename().wstring() + L"\n";
-			}
-			MessageBox( NULL, ( L"Assembly-CSharp.dll.spt-bak не найден, но найдены другие файлы.\nДальнейшая работа невозможна.\nНайдены файлы:\n" + result ).c_str(), L"!!!", MB_OK | MB_ICONERROR );
-			return 0;
-		}
-	}
-	else
-	if( ACfiles.size() > 3 )
-	{
-		std::wstring result;
-		for( const auto& file : ACfiles )
-		{
-			result += std::filesystem::path( file ).filename().wstring() + L"\n";
-		}
-		MessageBox( NULL, ( L"Файлов Assembly-CSharp* больше трёх, дальнейшая работа невозможна.\nНайдены файлы:\n" + result ).c_str(), L"!!!", MB_OK | MB_ICONERROR );
-		return 0;
-	}*/
-
-	TmpFolder fTmp;
-
-	try
-	{
-		fTmp.init();
-	}
-	catch( const std::filesystem::filesystem_error &e )
-	{
-		MessageBox( NULL, AnsiToUnicode( e.what() ).c_str(), L"Ошибка при создании временной папки [filesystem_error]", MB_OK | MB_ICONERROR );
-		return 0;
-	}
-	catch( const std::error_code &e )
-	{
-		MessageBox( NULL, AnsiToUnicode( e.message() ).c_str(), L"Ошибка при создании временной папки [error_code]", MB_OK | MB_ICONERROR );
-		return 0;
-	}
-		
-	wprintf( L"Распаковываем патч\n" );
-	if( ExtractZipArchive( PatchFile, fTmp.ReturnTempPath() ) == false )
-		return 0;
-
-	// Теперь найдём все файлы во временной папке
-	std::vector<std::wstring> mPatchList = SearchAllFilesInDirectory( fTmp.ReturnTempPath() );
-
-	if( mPatchList.size() == 0 )
-	{
-		wprintf( L"Странно, не найдено ни одного файла из распакованного патча. Дальнейшая работа невозможна\n" );
-		return 0;
-	}
+	// Самый большой файл, для выделения память
+	mz_uint64 MaxFileSize = Patch.GetMaxFileSizeInZip();
 	
-	// Нужно выделить буфер для работы с файлами
-	// Максимальный размер файла таркова 1.5 гигабайт, выделим 2 гигабайта, а то мало ли что
-	char *memBuf = ( char * )VirtualAlloc( NULL, mem_size, MEM_COMMIT | MEM_RESERVE, PAGE_READWRITE );
+	if( MaxFileSize == 0 )
+	{
+		wprintf( L"Размер файла равен нулю, что то пошло не так\n" );
+		return 0;
+	}
+
+	// Выделим буфер размером с самый большой файл в архиве
+	// Тогда, при работе, не нужно будет делать realloc
+	char *memBuf = ( char * )VirtualAlloc( NULL, MaxFileSize + 1, MEM_COMMIT | MEM_RESERVE, PAGE_READWRITE );
 	if( memBuf == NULL )
 	{
 		wprintf( L"Ошибка выделения памяти через VirtualAlloc. Errorcode: %d\n", GetLastError() );
 		return 0;
 	}
-		
-	// Нужно исключить из обработки 
-	// EscapeFromTarkov_Data\Plugins\x86_64\hwecho.dll
-	// Ищем
 
-	wprintf( L"Попытаемся найти hwecho.dll.patch\n" );
-	auto it = std::find_if( mPatchList.begin(), mPatchList.end(), []( const std::wstring& file )
+	for( mz_uint i = 0; i < Patch.max_files; ++i )
 	{
-		return std::filesystem::path( file ).filename() == L"hwecho.dll.patch";
-	} );
+		// Распакуем наш архив
+		mz_uint64 UncompressSize = Patch.ExtractFile( memBuf, i );
 
-	// Если элемент найден, то удаляем его
-	if( it != mPatchList.end() )
-	{
-		wprintf( L"Найден, удалим его\n" );
-		mPatchList.erase( it );
+		if( UncompressSize == 0 )
+			return 0;
+
+
 	}
-	else
-	{
-		wprintf( L"Файл не найден\n" );
-	}
+	FreeAllMem( &memBuf );*/
 
-	AllFiles = mPatchList.size();
-
-	wprintf( L"Будет обработано файлов: %d\n", AllFiles );
-
-	// В последнее время появляются какие то проблемы с Assembly-CSharp.dll
-	// По этому, если задана MD5_ACS, то первым делом проверим эту библиотечку
-	/*if( md5_check == MD5_ACS || md5_check == MD5_ALL )
+	// Работа через временную папку
+	//if( Opt.WorkInMemory == false )
 	{		
-		// Ищем
-		auto it = std::find_if( mPatchList.begin(), mPatchList.end(), []( const std::wstring& file )
+		TmpFolder fTmp;
+
+		// Инициализация временной папки. Или в заданной директории или в иситемной TEMP
+		try
 		{
-			return std::filesystem::path( file ).filename() == L"Assembly-CSharp.dll.patch";
-		} );
-
-		// Находим
-		if( it != mPatchList.end() )
-		{			
-			try
-			{
-				ApplyPatch( GamePath, fTmp.ReturnTempPath(), *it, memBuf, mem_size, md5_check );
-			}
-			catch( const std::runtime_error& e )
-			{
-				MessageBox( NULL, ( AnsiToUnicode( e.what() ) + L"\n" + *it ).c_str(), L"ApplyPatch:runtime_error", MB_OK | MB_ICONERROR );
-				FreeAllMem( &memBuf );
-				return 0; // Если не можем переименовать файл, то и пропатчить не сможем, нет смысла продолжать
-			}
-			catch( const std::bad_alloc& e )
-			{
-				MessageBox( NULL, ( AnsiToUnicode( e.what() ) + L"\n" + *it ).c_str(), L"ApplyPatch:bad_alloc", MB_OK | MB_ICONERROR );
-				FreeAllMem( &memBuf );
-				return 0; // Если не можем переименовать файл, то и пропатчить не сможем, нет смысла продолжать
-			}
-
-			// Теперь нужно скопировать файл в папку
-			// Получим относительный путь к файлу с патчем
-			std::wstring relativePath = std::filesystem::relative( *it, fTmp.ReturnTempPath() ).replace_extension();
-
-			try
-			{
-				const std::filesystem::copy_options copyOptions = std::filesystem::copy_options::overwrite_existing;
-				std::filesystem::copy( GamePath + L"\\123.tmp", GamePath + L"\\" + relativePath, copyOptions );
-			}
-			catch( const std::filesystem::filesystem_error& e )
-			{
-				MessageBox( NULL, ( AnsiToUnicode( e.what() ) + L"\n" + *it ).c_str(), L"Копирование файла [filesystem_error]", MB_OK | MB_ICONERROR );
-				FreeAllMem( &memBuf );
-				return 0; // Если не можем переименовать файл, то и пропатчить не сможем, нет смысла продолжать
-			}
-			catch( std::error_code& e )
-			{
-				MessageBox( NULL, ( AnsiToUnicode( e.message() ) + L"\n" + *it ).c_str(), L"Копирование файла [error_code]", MB_OK | MB_ICONERROR );
-				FreeAllMem( &memBuf );
-				return 0; // Если не можем переименовать файл, то и пропатчить не сможем, нет смысла продолжать
-			}
-
-			if( std::filesystem::remove( GamePath + L"\\123.tmp" ) == false )
-			{
-				MessageBox( nullptr, L"Не могу удалить файл 123.tmp", L"Внимание", MB_ICONERROR );
-				FreeAllMem( &memBuf );
-				return 0;
-			}
-
-			// Ошибки не случилось, можно работать с файлом дальше
-			// Удалим значение из вектора
-			mPatchList.erase( it );
+			if( Opt.TempPath.empty() == true ) // Строка пустая
+				fTmp.init();
+			else
+				fTmp.init( string_to_wstring( Opt.TempPath ) );
 		}
-	}*/
-		
-	for( auto sData : mPatchList )
-	{
-		if( std::filesystem::path( sData ).extension().compare( L".patch" ) == 0 ) // То бишь расширение файла равно .patch
-		{// Вот и файл патча
+		catch( const std::filesystem::filesystem_error &e )
+		{
+			MessageBox( NULL, string_to_wstring( e.what() ).c_str(), L"Ошибка при создании временной папки [filesystem_error]", MB_OK | MB_ICONERROR );
+			return 0;
+		}
+		catch( const std::exception &e )
+		{
+			MessageBox( NULL, string_to_wstring( e.what() ).c_str(), L"Ошибка при создании временной папки [error_code]", MB_OK | MB_ICONERROR );
+			return 0;
+		}
 
-			// Путь к папке с игрой
-			// Список патчей
-			try
+		wprintf( L"Распаковываем патч\n" );
+		if( ExtractZipArchive( PatchFile, fTmp.ReturnTempPath() ) == false )
+			return 0;
+
+		// Теперь найдём все файлы во временной папке
+		std::vector<std::wstring> mPatchList = SearchAllFilesInDirectory( fTmp.ReturnTempPath() );
+
+		if( mPatchList.size() == 0 )
+		{
+			wprintf( L"Странно, не найдено ни одного файла из распакованного патча. Дальнейшая работа невозможна\n" );
+			return 0;
+		}
+
+		// Проверим файлы
+		if( Opt.chkData == true )
+		{
+			uint32_t FRS = 0;
+			uint32_t BSD = 0;
+			uint32_t OTH = 0;
+
+			struct OthF
 			{
-				// Получим относительный путь к файлу с патчем
-				std::filesystem::path relativePath = std::filesystem::relative( sData, fTmp.ReturnTempPath() );
+				std::string Head;
+				uint32_t Num;
+			};
 
-				// Оригинальный файл в папке с игрой
-				std::filesystem::path OriginalFile = relativePath;
-				OriginalFile.replace_extension();
+			std::vector< OthF >OtherFile;
 
-				// Проверяем наличие оригинального файла
-				// А то патч есть а файла может не быть
-				if( std::filesystem::exists( wstring_to_string( GamePath + L"\\" + OriginalFile.wstring() ).c_str() ) == false )
+			constexpr size_t HEADER_SIZE = 8;
+			char header[ HEADER_SIZE + 1 ] = { 0 };
+
+			for( const auto& sData : mPatchList )
+			{
+				if( std::filesystem::path( sData ).extension().compare( L".patch" ) == 0 ) // То бишь расширение файла равно .patch, то что нужно
 				{
-					wprintf( L"----------------------------------------------------\n" );
-					wprintf( L"Файл не найден, пропускаем [%d/%d]: %s\n", FilesProcessed++, AllFiles, OriginalFile.wstring().c_str() );
+					// Теперь нужно проверить идентификатор
+					FILEWrapper Tmp( wstring_to_string( sData ).c_str(), false );
 
-					continue;
+					Tmp.readfile( header, HEADER_SIZE, "Ошибка при чтении идентификатора в файле патча" );
+					//Tmp.~FILEWrapper();
+
+					if( memcmp( header, "FRSNCDLT", HEADER_SIZE ) == 0 )
+					{
+						++FRS;
+					}
+					else
+						if( memcmp( header, "BSDIFF40", HEADER_SIZE ) == 0 )
+						{
+							++BSD;
+						}
+						else
+						{
+							++OTH;
+
+							OthF Tmp;
+							Tmp.Num = OTH;
+							Tmp.Head = header;
+							OtherFile.emplace_back( Tmp );
+						}
 				}
+			}
 
-				//std::filesystem::exists( TmpFile )
-
-				// Теперь нужно проверить идентификатор
-				FILEWrapper Tmp( wstring_to_string( sData ).c_str(), false );
-
-				char header[ 10 ] = { 0 };
-				Tmp.readfile( header, 8, "Ошибка при чтении идентификатора в файле патча" );
-				Tmp.~FILEWrapper();
-
-				// В текущей версии есть особенность, файлы для патчинга есть, а самих файлов нет
-				// Клиент об это спотыкается
-
-
-				// В зависимости от, выбираем ту или иную функцию. Как бы ещё расширять не пришлось
-				// В ApplyPatch_* всё равно дублируется проверка, т.к. тут она не совсем полная, а усреднённая
-				if( lstrcmpA( header, "FRSNCDLT" ) == 0 )
+			wprintf( L"FRSNCDLT: %d\n", FRS );
+			wprintf( L"BSDIFF40: %d\n", BSD );
+			if( OtherFile.size() != 0 )
+			{
+				wprintf( L"\nЧто то другое\n" );
+				for( const auto& sData : OtherFile )
 				{
-					ApplyPatch_FRS( GamePath, fTmp.ReturnTempPath(), sData, memBuf, mem_size, md5_check );
+					printf( "[%d]: %s\n", sData.Num, sData.Head.c_str() );
 				}
-				else
-				if( lstrcmpA( header, "BSDIFF40" ) == 0 )
-				{
-					ApplyPatch_BSD( GamePath, fTmp.ReturnTempPath(), sData, &FilesProcessed, &AllFiles );
-				}
-				else
-					throw std::runtime_error( "Неизвестный формат патча\n" + wstring_to_string( sData ) ); // Надеюсь не пригодится
+			}
+
+			return 0;
+		}
+
+		// Выделим, в данном случае, 10 мегабайт. Для работы более чем хватит
+		char *memBuf = ( char * )VirtualAlloc( NULL, mem_size, MEM_COMMIT | MEM_RESERVE, PAGE_READWRITE );
+		if( memBuf == NULL )
+		{
+			wprintf( L"Ошибка выделения памяти через VirtualAlloc. Errorcode: %d\n", GetLastError() );
+			return 0;
+		}
+
+		AllFiles = mPatchList.size();
+		wprintf( L"Будет обработано файлов: %d\n", AllFiles );
+
+		uint32_t FilesProcessed = 1;	// Сколько файлов обработано
 				
-			}
-			catch( const std::runtime_error& e )
-			{
-				MessageBox( NULL, ( AnsiToUnicode( e.what() ) + L"\n" + sData ).c_str(), L"ApplyPatch:runtime_error", MB_OK | MB_ICONERROR );
-				FreeAllMem( &memBuf );
-				return 0; // Если не можем переименовать файл, то и пропатчить не сможем, нет смысла продолжать
-			}
-			catch( const std::bad_alloc& e )
-			{
-				MessageBox( NULL, ( AnsiToUnicode( e.what() ) + L"\n" + sData ).c_str(), L"ApplyPatch:bad_alloc", MB_OK | MB_ICONERROR );
-				FreeAllMem( &memBuf );
-				return 0; // Если не можем переименовать файл, то и пропатчить не сможем, нет смысла продолжать
-			}
-
-			// Теперь нужно скопировать файл в папку
-			// Получим относительный путь к файлу с патчем
-			std::wstring relativePath = std::filesystem::relative( sData, fTmp.ReturnTempPath() ).replace_extension();
-
-			try
-			{
-				const std::filesystem::copy_options copyOptions = std::filesystem::copy_options::overwrite_existing;
-				std::filesystem::copy( GamePath + L"\\123.tmp", GamePath + L"\\" + relativePath, copyOptions );
-			}
-			catch( const std::filesystem::filesystem_error& e )
-			{
-				MessageBox( NULL, ( AnsiToUnicode( e.what() ) + L"\n" + sData ).c_str(), L"Копирование файла [filesystem_error]", MB_OK | MB_ICONERROR );
-				FreeAllMem( &memBuf );
-				return 0; // Если не можем переименовать файл, то и пропатчить не сможем, нет смысла продолжать
-			}
-			catch( std::error_code& e )
-			{
-				MessageBox( NULL, ( AnsiToUnicode( e.message() ) + L"\n" + sData ).c_str(), L"Копирование файла [error_code]", MB_OK | MB_ICONERROR );
-				FreeAllMem( &memBuf );
-				return 0; // Если не можем переименовать файл, то и пропатчить не сможем, нет смысла продолжать
-			}
-
-			if( std::filesystem::remove( GamePath + L"\\123.tmp" ) == false )
-			{
-				MessageBox( nullptr, L"Не могу удалить файл 123.tmp", L"Внимание", MB_ICONERROR );
-				FreeAllMem( &memBuf );
-				return 0;
-			}
-		}
-		else
-		{// Просто файл, который нужно скопировать с заменой
-
-			// Получим относительный путь к файлу с патчем
-			std::wstring relativePath = std::filesystem::relative( sData, fTmp.ReturnTempPath() );
-
-			try
-			{
-				std::filesystem::path FilePath = GamePath + L"\\" + relativePath;
-				std::filesystem::create_directories( FilePath.parent_path() );
-				std::filesystem::copy( sData, FilePath, std::filesystem::copy_options::overwrite_existing );
-			}
-			catch( const std::filesystem::filesystem_error& e )
-			{
-				if( MessageBox( nullptr, ( L"Ошибка копирования файла\n" + AnsiToUnicode( e.what() ) + L"\n\nПропустить?" ).c_str(), L"Копирование файла [filesystem_error]", MB_YESNO | MB_ICONERROR ) == IDYES )
+		// Приступим
+		for( auto sData : mPatchList )
+		{
+			if( std::filesystem::path( sData ).extension().compare( L".patch" ) == 0 ) // То бишь расширение файла равно .patch
+			{// Вот и файл патча
+				try
 				{
-					continue;
+					// Получим относительный путь к файлу с патчем
+					std::filesystem::path relativePath = std::filesystem::relative( sData, fTmp.ReturnTempPath() );
+
+					// Оригинальный файл в папке с игрой
+					std::filesystem::path OriginalFile = relativePath;
+					OriginalFile.replace_extension();
+
+					// Проверяем наличие оригинального файла
+					// А то патч есть а файла может не быть
+					if( std::filesystem::exists( wstring_to_string( GamePath + L"\\" + OriginalFile.wstring() ).c_str() ) == false )
+					{
+						wprintf( L"----------------------------------------------------\n" );
+						wprintf( L"Файл не найден, пропускаем [%d/%d]: %s\n", FilesProcessed++, AllFiles, OriginalFile.wstring().c_str() );
+
+						continue;
+					}
+
+					// Теперь нужно проверить идентификатор
+					FILEWrapper Tmp( wstring_to_string( sData ).c_str(), false );
+
+					constexpr size_t HEADER_SIZE = 8;
+					char header[ HEADER_SIZE + 1 ] = { 0 };
+					Tmp.readfile( header, HEADER_SIZE, "Ошибка при чтении идентификатора в файле патча" );
+					Tmp.~FILEWrapper();
+										
+					wprintf( L"----------------------------------------------------\n" );
+					wprintf( L"Обработка файла [%d/%d]: %s\n", FilesProcessed++, AllFiles, OriginalFile.wstring().c_str() );
+
+					// В зависимости от, выбираем ту или иную функцию. Как бы ещё расширять не пришлось
+					// В ApplyPatch_* всё равно дублируется проверка, т.к. тут она не совсем полная, а усреднённая
+					if( memcmp( header, "FRSNCDLT", HEADER_SIZE ) == 0 )
+					{
+						ApplyPatch_FRS( GamePath, fTmp.ReturnTempPath(), sData, memBuf, mem_size, md5_check );
+					}
+					else
+					if( memcmp( header, "BSDIFF40", HEADER_SIZE ) == 0 )
+					{
+						ApplyPatch_BSD( GamePath, fTmp.ReturnTempPath(), sData );
+					}
+					else
+						throw std::runtime_error( "Неизвестный формат патча\n" + wstring_to_string( sData ) ); // Надеюсь не пригодится
 				}
-				else
+				catch( const std::runtime_error& e )
 				{
+					MessageBox( NULL, ( string_to_wstring( e.what() ) + L"\n" + sData ).c_str(), L"ApplyPatch:runtime_error", MB_OK | MB_ICONERROR );
+					FreeAllMem( &memBuf );
+					return 0; // Если не можем переименовать файл, то и пропатчить не сможем, нет смысла продолжать
+				}
+				catch( const std::bad_alloc& e )
+				{
+					MessageBox( NULL, ( string_to_wstring( e.what() ) + L"\n" + sData ).c_str(), L"ApplyPatch:bad_alloc", MB_OK | MB_ICONERROR );
+					FreeAllMem( &memBuf );
+					return 0; // Если не можем переименовать файл, то и пропатчить не сможем, нет смысла продолжать
+				}
+
+				// Теперь нужно скопировать файл в папку
+				// Получим относительный путь к файлу с патчем
+				std::wstring relativePath = std::filesystem::relative( sData, fTmp.ReturnTempPath() ).replace_extension();
+
+				try
+				{
+					const std::filesystem::copy_options copyOptions = std::filesystem::copy_options::overwrite_existing;
+					std::filesystem::copy( fTmp.ReturnTempPath() + L"\\123.tmp", GamePath + L"\\" + relativePath, copyOptions );
+				}
+				catch( const std::filesystem::filesystem_error& e )
+				{
+					MessageBox( NULL, ( string_to_wstring( e.what() ) + L"\n" + sData ).c_str(), L"Копирование файла [filesystem_error]", MB_OK | MB_ICONERROR );
+					FreeAllMem( &memBuf );
+					return 0; // Если не можем переименовать файл, то и пропатчить не сможем, нет смысла продолжать
+				}
+				catch( std::error_code& e )
+				{
+					MessageBox( NULL, ( string_to_wstring( e.message() ) + L"\n" + sData ).c_str(), L"Копирование файла [error_code]", MB_OK | MB_ICONERROR );
+					FreeAllMem( &memBuf );
+					return 0; // Если не можем переименовать файл, то и пропатчить не сможем, нет смысла продолжать
+				}
+
+				if( std::filesystem::remove( fTmp.ReturnTempPath() + L"\\123.tmp" ) == false )
+				{
+					MessageBox( nullptr, L"Не могу удалить файл 123.tmp", L"Внимание", MB_ICONERROR );
 					FreeAllMem( &memBuf );
 					return 0;
 				}
 			}
-			catch( std::error_code& e )
-			{
-				if( MessageBox( nullptr, ( L"Ошибка копирования файла\n" + AnsiToUnicode( e.message() ) + L"\n\nПропустить?" ).c_str(), L"Копирование файла [error_code]", MB_YESNO | MB_ICONERROR ) == IDYES )
-				{
-					continue;
-				}
-				else
-				{
-					FreeAllMem( &memBuf );
-					return 0;
-				}
-			}
+			else
+			{// Просто файл, который нужно скопировать с заменой
 
-			wprintf( L"----------------------------------------------------\n" );
-			wprintf( L"Скопирован файл [%d/%d]: %s\n", FilesProcessed++, AllFiles, relativePath.c_str() );
+				// Получим относительный путь к файлу с патчем
+				std::wstring relativePath = std::filesystem::relative( sData, fTmp.ReturnTempPath() );
+
+				try
+				{
+					std::filesystem::path FilePath = GamePath + L"\\" + relativePath;
+					std::filesystem::create_directories( FilePath.parent_path() );
+					std::filesystem::copy( sData, FilePath, std::filesystem::copy_options::overwrite_existing );
+				}
+				catch( const std::filesystem::filesystem_error& e )
+				{
+					if( MessageBox( nullptr, ( L"Ошибка копирования файла\n" + string_to_wstring( e.what() ) + L"\n\nПропустить?" ).c_str(), L"Копирование файла [filesystem_error]", MB_YESNO | MB_ICONERROR ) == IDYES )
+					{
+						continue;
+					}
+					else
+					{
+						FreeAllMem( &memBuf );
+						return 0;
+					}
+				}
+				catch( std::error_code& e )
+				{
+					if( MessageBox( nullptr, ( L"Ошибка копирования файла\n" + string_to_wstring( e.message() ) + L"\n\nПропустить?" ).c_str(), L"Копирование файла [error_code]", MB_YESNO | MB_ICONERROR ) == IDYES )
+					{
+						continue;
+					}
+					else
+					{
+						FreeAllMem( &memBuf );
+						return 0;
+					}
+				}
+
+				wprintf( L"----------------------------------------------------\n" );
+				wprintf( L"Скопирован файл [%d/%d]: %s\n", FilesProcessed++, AllFiles, relativePath.c_str() );
+			}
 		}
+
+		FreeAllMem( &memBuf );		
 	}
-
-	FreeAllMem( &memBuf );
-
-	std::filesystem::remove( GamePath + L"\\123.tmp" );
-
+	
 	return 0;
 }
 
@@ -522,9 +523,6 @@ bool ApplyPatch_FRS( std::wstring GamePath, std::wstring TmpPath, std::wstring f
 	// Оригинальный файл в папке с игрой
 	std::filesystem::path OriginalFile = relativePath;
 	OriginalFile.replace_extension();
-
-	wprintf( L"----------------------------------------------------\n" );
-	wprintf ( L"Обработка файла [%d/%d]: %s\n", FilesProcessed++, AllFiles, OriginalFile.wstring ().c_str () );
 
 	uint64_t filesize = std::filesystem::file_size( wstring_to_string( fPatch ).c_str() );
 
@@ -574,7 +572,7 @@ bool ApplyPatch_FRS( std::wstring GamePath, std::wstring TmpPath, std::wstring f
 		MD5Check = MD5_OFF;	// В json массиве задан какой то другой алгорит хэширования, значит, в дальнейшем, с MD5 работать не будем
 
 	FILEWrapper FileBeforeFix( wstring_to_string( GamePath + L"\\" + OriginalFile.wstring() ).c_str(), false );
-	FILEWrapper FileAfterFix( wstring_to_string( GamePath + L"\\123.tmp" ).c_str(), true );
+	FILEWrapper FileAfterFix( wstring_to_string( TmpPath + L"\\123.tmp" ).c_str(), true );
 
 	CMd5 md5Context;
 
@@ -591,7 +589,7 @@ bool ApplyPatch_FRS( std::wstring GamePath, std::wstring TmpPath, std::wstring f
 			// Устанавливаем смещение в оригинальном файле
 			// Чтоб от туда прочитать данные размером "length"
 			FileBeforeFix.fseekfile( start, "Ошибка при установке смещения в оригинальном файле" );
-						
+
 			while( length != 0 )
 			{
 				// Выбираем минимум. При использовании малого количества памяти memBufSize будет меньше чем length. Но не всегда
@@ -673,6 +671,6 @@ bool ApplyPatch_FRS( std::wstring GamePath, std::wstring TmpPath, std::wstring f
 			wprintf( L"\nХэш файла и хэш из патча совпадают\n" );
 		}
 	}
-		
+
 	return true;
 }

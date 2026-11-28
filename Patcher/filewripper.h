@@ -20,3 +20,39 @@ public:
 private:
 	HANDLE hFile;
 };
+
+//////////////////////////////////////////////////////////////////////////
+//////////////////////////////////////////////////////////////////////////
+//////////////////////////////////////////////////////////////////////////
+
+class MemoryFile
+{
+private:
+	const char* m_data = nullptr;
+	size_t m_size = 0;
+	size_t m_pos = 0;
+
+public:
+	MemoryFile( const char* data, size_t size ) : m_data( data ), m_size( size )
+	{}
+
+	size_t Read( void* buffer, size_t readLen, const char* errorText )
+	{
+		if( m_pos + readLen > m_size )
+			throw std::runtime_error( errorText );
+
+		memcpy( buffer, m_data + m_pos, readLen );
+
+		m_pos += readLen;
+
+		return readLen;
+	}
+
+	void Seek( size_t pos )
+	{
+		if( pos > m_size )
+			throw std::runtime_error( "Invalid seek position" );
+
+		m_pos = pos;
+	}
+};

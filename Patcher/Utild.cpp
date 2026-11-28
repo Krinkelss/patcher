@@ -85,7 +85,7 @@ std::string wstring_to_string( const std::wstring& wstr )
 	return str;
 }
 
-std::wstring AnsiToUnicode( const std::string& ansi )
+std::wstring string_to_wstring( const std::string& ansi )
 {
 	// Определяем длину результирующей строки в UTF-16
 	int length = MultiByteToWideChar( CP_ACP, 0, ansi.c_str(), -1, nullptr, 0 );

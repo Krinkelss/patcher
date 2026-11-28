@@ -63,9 +63,6 @@
     <ClInclude Include="SelectDialog.h">
       <Filter>Файлы заголовков</Filter>
     </ClInclude>
-    <ClInclude Include="TmpFolder.h">
-      <Filter>Файлы заголовков</Filter>
-    </ClInclude>
     <ClInclude Include="Update.h">
       <Filter>Файлы заголовков</Filter>
     </ClInclude>
@@ -129,6 +126,12 @@
     <ClInclude Include="BSDIFF.h">
       <Filter>Файлы заголовков</Filter>
     </ClInclude>
+    <ClInclude Include="zip_archive.h">
+      <Filter>Файлы заголовков</Filter>
+    </ClInclude>
+    <ClInclude Include="TmpFolder.h">
+      <Filter>Файлы заголовков</Filter>
+    </ClInclude>
   </ItemGroup>
   <ItemGroup>
     <Library Include="libbz2-static.lib" />
@@ -158,9 +161,6 @@
     <ClCompile Include="SelectDialog.cpp">
       <Filter>Исходные файлы</Filter>
     </ClCompile>
-    <ClCompile Include="TmpFolder.cpp">
-      <Filter>Исходные файлы</Filter>
-    </ClCompile>
     <ClCompile Include="Update.cpp">
       <Filter>Исходные файлы</Filter>
     </ClCompile>
@@ -171,6 +171,12 @@
       <Filter>miniz</Filter>
     </ClCompile>
     <ClCompile Include="BSDIFF.cpp">
+      <Filter>Исходные файлы</Filter>
+    </ClCompile>
+    <ClCompile Include="zip_archive.cpp">
+      <Filter>Исходные файлы</Filter>
+    </ClCompile>
+    <ClCompile Include="TmpFolder.cpp">
       <Filter>Исходные файлы</Filter>
     </ClCompile>
   </ItemGroup>

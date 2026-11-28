@@ -521,8 +521,7 @@ static int apply_patch( const Buffer *old_data, const Buffer *patch_data, Buffer
 
 				output_index = ( size_t )( new_pos + i );
 
-				diff_byte =
-					diff_block.data[ diff_pos + ( size_t )i ];
+				diff_byte =	diff_block.data[ diff_pos + ( size_t )i ];
 
 				if( old_index >= 0 && old_index < ( uint64_t )old_data->size )
 				{
@@ -995,7 +994,7 @@ static int write_file( const char *path, const Buffer *buffer )
 // @param (std::filesystem::path) GamePath - Путь к папке с игрой
 // @param (std::filesystem::path) TmpPath - Путь к временной папке
 // @param (std::filesystem::path) fPatch - Путь к файлу с патчем
-bool ApplyPatch_BSD( std::wstring GamePath, std::wstring TmpPath, std::wstring fPatch, uint32_t *FilesProcessed, uint32_t *AllFiles )
+bool ApplyPatch_BSD( std::wstring GamePath, std::wstring TmpPath, std::wstring fPatch )
 {
 	Buffer old_data;
 	Buffer patch_data;
@@ -1007,11 +1006,6 @@ bool ApplyPatch_BSD( std::wstring GamePath, std::wstring TmpPath, std::wstring f
 	// Оригинальный файл в папке с игрой
 	std::filesystem::path OriginalFile = relativePath;
 	OriginalFile.replace_extension();
-
-	wprintf( L"----------------------------------------------------\n" );
-	wprintf( L"Обработка файла [%d/%d]: %s\n", *FilesProcessed, *AllFiles, OriginalFile.wstring().c_str() );
-
-	*FilesProcessed = *FilesProcessed + 1;
 
 	/* --------------------------------------------------------------------- */
 	/* Читаем старый файл                                                     */
@@ -1067,7 +1061,7 @@ bool ApplyPatch_BSD( std::wstring GamePath, std::wstring TmpPath, std::wstring f
 	/* Записываем результат                                                   */
 	/* --------------------------------------------------------------------- */
 
-	if( !write_file( wstring_to_string( GamePath + L"\\123.tmp" ).c_str(), &new_data ) )
+	if( !write_file( wstring_to_string( TmpPath + L"\\123.tmp" ).c_str(), &new_data ) )
 	{
 		free_buffer( &old_data );
 		free_buffer( &patch_data );

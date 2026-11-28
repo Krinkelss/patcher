@@ -32,6 +32,15 @@ void TmpFolder::init()
 	std::filesystem::create_directory( mTempFolder );
 }
 
+void TmpFolder::init( std::wstring TempPath )
+{
+	DWORD pid = GetCurrentProcessId() ^ 0xa1234568;
+
+	mTempFolder = TempPath + L"\\btl_temp_" + std::to_wstring( pid );
+
+	std::filesystem::create_directories( mTempFolder );
+}
+
 TmpFolder::~TmpFolder()
 {
 	std::filesystem::remove_all( mTempFolder );

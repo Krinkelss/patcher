@@ -9,6 +9,8 @@
 #include "md5.h"
 #include "base64_decode.h"
 
+constexpr uint32_t mem_size = 10485760;	// 10 мегабайт
+
 void FreeMem( char **memBuf )
 {
 	VirtualFree( *memBuf, 0, MEM_RELEASE );
@@ -74,7 +76,7 @@ void checkfile( void )
 	printf( "%s\n", Ver.c_str() );
 		
 	// Выделим 10 мегабайт
-	memBuf = ( char * )VirtualAlloc( NULL, SMALL_MEM, MEM_COMMIT | MEM_RESERVE, PAGE_READWRITE );
+	memBuf = ( char * )VirtualAlloc( NULL, mem_size, MEM_COMMIT | MEM_RESERVE, PAGE_READWRITE );
 	if( memBuf == NULL )
 	{
 		throw std::runtime_error( "Ошибка выделения памяти через VirtualAlloc. Errorcode: " + GetLastError() );
@@ -94,7 +96,7 @@ void checkfile( void )
 
 		if( std::filesystem::exists( filePath ) == false )
 		{
-			wprintf( L"Файл %s не найден, пропускаем\n", AnsiToUnicode( entry[ "Path" ].get<std::string>() ).c_str() );
+			wprintf( L"Файл %s не найден, пропускаем\n", string_to_wstring( entry[ "Path" ].get<std::string>() ).c_str() );
 			continue;
 		}
 
@@ -105,7 +107,7 @@ void checkfile( void )
 		{
 			//FreeMem( &memBuf );
 			//throw std::runtime_error( "Размер файла " + entry[ "Path" ].get<std::string>() + " и значение из ConsistencyInfo не совпадают" );
-			wprintf( L"Размер файла %s и значение из ConsistencyInfo не совпадают\n", AnsiToUnicode( entry[ "Path" ].get<std::string>() ).c_str() );
+			wprintf( L"Размер файла %s и значение из ConsistencyInfo не совпадают\n", string_to_wstring( entry[ "Path" ].get<std::string>() ).c_str() );
 			continue; // Нет смысла дальше продолжать
 		}
 		
@@ -118,7 +120,7 @@ void checkfile( void )
 
 		while( length != 0 )
 		{
-			ReadDataLength = min( SMALL_MEM, length );
+			ReadDataLength = min( mem_size, length );
 
 			gFile.readfile( memBuf, ReadDataLength, "Ошибка чтения файла" );
 
@@ -136,7 +138,7 @@ void checkfile( void )
 		{
 			//FreeMem( &memBuf );
 			//throw std::runtime_error( "Хэш файла " + entry[ "Path" ].get<std::string>() + " и хэш из ConsistencyInfo не совпадают" );
-			wprintf( L"Хэш файла %s и хэш из ConsistencyInfo не совпадают\n", AnsiToUnicode( entry[ "Path" ].get<std::string>() ).c_str() );
+			wprintf( L"Хэш файла %s и хэш из ConsistencyInfo не совпадают\n", string_to_wstring( entry[ "Path" ].get<std::string>() ).c_str() );
 		}
 	}
 
